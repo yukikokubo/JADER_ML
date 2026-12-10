@@ -1,0 +1,12 @@
+# JADER source data and download archives
+/pmdacasereport*/
+/pmdacasereport*.zip
+
+# Local Python environments and caches
+/.venv/
+/.jader-deps/
+__pycache__/
+*.py[cod]
+
+# GitHub Pages staging directory
+/_site/
