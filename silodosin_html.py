@@ -246,19 +246,27 @@ def tree_reading(result):
         else:
             condition = f'{name}に{"該当" if is_present else "非該当"}'
         conditions.append(f'<li>{text(condition)}</li>')
-    paths = (f'<p>条件を作ったデータで最も割合が高かったのは、次の条件をすべて満たす報告でした。</p>'
+    paths = (f'<p>分岐図の上から質問に答え、枝の終点にあるグループ（葉）まで進みます。'
+             f'例えば、学習データで転帰不良の割合が最も高かった葉{top["number"]}には、次の条件をすべて満たす報告が入ります。</p>'
              f'<ul class="branch-steps">{"".join(conditions)}</ul>') if conditions else '<p>決定木は報告を枝分かれさせず、全体を1グループとしました。</p>'
-    validation = f'この組み合わせの検証結果は<strong>{show_stat(test)}</strong>でした。' if test['n'] else '検証用データにはこの組み合わせに該当する報告がありませんでした。'
+    validation = '検証データには、このグループに入る報告がありませんでした。'
+    if test['n']:
+        validation = (
+            f'別に取り分けた検証データでは、このグループに入った{fmt(test["n"])}件のうち、'
+            f'<strong>{fmt(test["poor"])}件（{pct(test["rate"])}）</strong>が転帰不良でした。'
+        )
     auc_note = '今回は0.50に近く、患者背景で転帰を見分ける力は弱い結果でした。' if abs(result['auc'] - .5) < .1 else ''
     return f"""
       <div class="reading">
         <h3>結果の読み方</h3>
         {paths}
-        <p>条件を作ったデータでは<strong>{show_stat(train)}</strong>が転帰不良でした。
-        {validation}検証データ全体では{show_stat(baseline)}でした。
-        検証側の件数が小さい場合は数件で割合が変わります。「記録なし」には、実際に病気があったか分からない報告も含まれます。</p>
+        <p>枝分かれの条件を作った学習データでは、このグループの<strong>{show_stat(train)}</strong>が転帰不良でした。
+        {validation}検証データ全体では{show_stat(baseline)}でした。</p>
+        <p>検証側の割合を学習側や検証データ全体と見比べると、別の報告でも同じ傾向がどの程度見られたかが分かります。
+        検証側の件数が少ないと、転帰不良が1件増減するだけで割合が大きく変わります。「記録なし」には、実際に病気があったか分からない報告も含まれます。</p>
         <p>転帰不良の報告を、それ以外の報告より上位に並べられるかを表す指標（ROC AUC）は<strong>{result['auc']:.3f}</strong>でした。
         この指標は0.50が無作為の目安で、1に近いほど見分けやすくなります。{auc_note}
+        バランス正解率は、転帰不良とそれ以外をそれぞれ正しく分類した割合の平均で、<strong>{pct(result['balanced'])}</strong>でした。
         今回の条件は、詳しく確認する報告を選ぶための仮説として使えます。</p>
       </div>"""
 
@@ -340,11 +348,11 @@ def heatmap_html(matrix, headers, drug_counts, event_counts):
 def association_reading(result, n):
     if not result['tables'][0]:
         return f'<p>他の薬剤と有害事象の組み合わせで、共報告が{result["minimum"]}件に達したものはありませんでした。</p>'
-    drug, event, count, support, confidence, _, lift = result['tables'][0][0]
+    drug, event, count, support, confidence, reverse_confidence, lift = result['tables'][0][0]
     drug_count, event_count = result['drug_counts'][drug], result['event_counts'][event]
     expected = drug_count * event_count / n
     metrics = "".join([
-        metric('実際の共報告', f'{fmt(count)}件', f'全{fmt(n)}報告の{pct(support)}'),
+        metric('実際の共報告', f'{fmt(count)}件', f'全{fmt(n)}報告の{pct(support)}（支持度）'),
         metric('それぞれの頻度から見込まれる共報告', f'約{expected:.2f}件', f'{fmt(drug_count)}件 × {fmt(event_count)}件 ÷ {fmt(n)}件'),
         metric('実際と見込みの比（リフト）', f'{lift:.2f}倍', '1倍は見込まれる件数と同程度'),
     ])
@@ -354,10 +362,13 @@ def association_reading(result, n):
         <p>他の薬剤と有害事象の共報告で件数が最も多い組み合わせから、<strong>{text(drug)}と{text(event)}</strong>を見ます。
         {text(drug)}は{fmt(drug_count)}報告、{text(event)}は{fmt(event_count)}報告に記録され、同じ報告に両方あったのは{fmt(count)}件でした。</p>
         <div class="metric-grid">{metrics}</div>
-        <p>共報告の見込みは、薬剤の記録と事象の記録が互いに関係なく現れると仮定して計算します。
-        表の「確信度 A→B」の{pct(confidence)}は、この薬剤の記録がある{fmt(drug_count)}報告のうち、{fmt(count)}報告に{text(event)}も書かれていた割合です。</p>
-        <p>この組み合わせは、併用薬や元の病気、報告の経緯を詳しく確認する候補になります。服用者全体での発生率や薬剤との因果関係を評価するには、服用者数や治療経過などの情報が必要です。
-        リフトは数件の違いでも大きく変わるため、共報告件数と一緒に見ます。</p>
+        <p>表の「確信度 A→B」は、この薬剤の記録がある{fmt(drug_count)}件のうち、{text(event)}も記録された{fmt(count)}件の割合で、<strong>{pct(confidence)}</strong>です。
+        逆向きの「確信度 B→A」は、{text(event)}の記録がある{fmt(event_count)}件のうち、この薬剤も記録された{fmt(count)}件の割合で、<strong>{pct(reverse_confidence)}</strong>です。
+        同じ共報告件数でも、どちらの項目を基準にするかで分母が変わります。</p>
+        <p>リフトは、薬剤と事象の記録が互いに関係なく現れると仮定したときの見込みに対して、実際に何倍一緒に報告されたかを表します。
+        1より大きければ見込みより多く、1より小さければ見込みより少なかったという意味です。
+        見込まれる件数が小さいと、共報告が数件でもリフトが大きくなるため、実際の件数と合わせて読みます。</p>
+        <p>この組み合わせは、併用薬や元の病気、報告の経緯を詳しく確認する候補になります。服用者全体での発生率や薬剤との因果関係を評価するには、服用者数や治療経過などの情報が必要です。</p>
       </div>"""
 
 
@@ -467,6 +478,41 @@ def drug_clusters_html(result):
       {candidate_details(result)}"""
 
 
+def cluster_score_reading(reports, drugs):
+    scores = [(label, result['score']) for label, result in [('報告', reports), ('薬剤', drugs)] if result.get('score') is not None]
+    if not scores:
+        return ''
+
+    values = '、'.join(f'{label}が<strong>{score:.3f}</strong>' for label, score in scores)
+    interpretation = ''
+    if all(abs(score) < .2 for _, score in scores):
+        interpretation = '今回の値は0に近く、分けた群を明確に異なるタイプとみなす根拠は弱い結果です。'
+
+    comparisons = []
+    report_candidates = reports.get('candidates', [])
+    if len(report_candidates) > 1 and sum(score is not None for _, _, score in report_candidates) == 1:
+        comparisons.append(
+            f'報告では、候補の中で1群あたり最低{reports["minimum"]}件という条件を満たしたのは'
+            f'{len(reports["groups"])}群だけでした。'
+        )
+    drug_candidates = sorted(
+        ((k, score) for k, _, score in drugs.get('candidates', []) if score is not None),
+        key=lambda candidate: candidate[1], reverse=True,
+    )
+    if len(drug_candidates) >= 2:
+        (best_k, best_score), (next_k, next_score) = drug_candidates[:2]
+        displayed_difference = round(best_score, 3) - round(next_score, 3)
+        comparisons.append(
+            f'薬剤では、採用した{best_k}群は{best_score:.3f}、次に高かった{next_k}群は{next_score:.3f}で、'
+            f'表示値の差は<strong>{displayed_difference:.3f}</strong>でした。'
+        )
+    comparison = f'<p>{"".join(comparisons)}</p>' if comparisons else ''
+    return f"""
+        <p>群全体のまとまりを測るシルエット係数は{values}でした。各報告や薬剤について、自分の群と最も近い別の群のどちらに近いかを比べ、全体で平均した指標です。
+        1に近いほど群がはっきり分かれ、0に近いほど境界が曖昧です。0.5を目安にする場合も、どの程度の分離が必要かは分類の使い道によって変わります。{interpretation}</p>
+        {comparison}"""
+
+
 def clustering_reading(reports, drugs):
     if 'error' in reports:
         report_summary = text(reports['error'])
@@ -485,17 +531,9 @@ def clustering_reading(reports, drugs):
         drug_summary += f'シロドシンに報告パターンが最も近い2剤は{neighbors}でした。'
         if all(label == drugs['target_group'] for _, _, _, label, _ in drugs['neighbors'][:2]) and drugs['groups']:
             drug_summary += 'この2剤はシロドシンと同じ群に入りました。'
-
-    scores = [f'{label}が<strong>{result["score"]:.3f}</strong>' for label, result in [('報告', reports), ('薬剤', drugs)] if result.get('score') is not None]
-    validation = ''
-    if scores:
-        values = '、'.join(scores)
-        low = all(abs(result['score']) < .2 for result in (reports, drugs) if result.get('score') is not None)
-        conclusion = '今回は0に近く、群同士の境界が曖昧でした。' if low else ''
-        validation = (
-            f'<p>群全体のまとまりを測る指標（シルエット係数）は{values}でした。'
-            f'1に近いほど群が分かれ、0に近いほど境界が曖昧です。{conclusion}'
-            '個別の薬剤の類似度は2剤の報告パターンの近さを表します。</p>'
+        drug_summary += (
+            '似た報告パターンを探すときは、一覧の「シロドシンとの類似度」で2剤の近さを確認し、'
+            '「類似度への寄与が大きい共通事象」で、どの有害事象の報告が類似度に影響したかを見ます。'
         )
     return f"""
       <div class="reading">
@@ -504,7 +542,7 @@ def clustering_reading(reports, drugs):
           <div><h4>報告のグループ</h4><p>{report_summary}</p></div>
           <div><h4>薬剤のグループと類似薬</h4><p>{drug_summary}</p></div>
         </div>
-        {validation}
+        {cluster_score_reading(reports, drugs)}
         <p>詳しく読む報告や比較候補の薬剤を絞る手がかりになります。薬剤間で実際の副作用の頻度を比べるには、薬剤ごとの服用者数を把握し、患者背景などの違いを考慮した分析が必要です。</p>
       </div>"""
 
