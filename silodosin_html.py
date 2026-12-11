@@ -5,6 +5,10 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
+AUC_NEAR_CHANCE_MARGIN = .1
+SILHOUETTE_NEAR_ZERO_MARGIN = .2
+
+
 STYLES = """
 :root{color-scheme:light;--ink:#152a36;--muted:#485e69;--paper:#f3f6f6;--line:#d9e4e5;--teal:#00665f;--pale:#e6f3ef;--navy:#102e3b;--warn:#fff2d9}
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 'Yu Gothic UI','Meiryo','Hiragino Sans',sans-serif;overflow-wrap:anywhere}a{color:var(--teal);text-underline-offset:.2em}a:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid #087e78;outline-offset:3px}
@@ -158,7 +162,53 @@ def similarity_cell(value):
             f'<meter min="0" max="1" value="{value}" aria-hidden="true"></meter>{value:.3f}</td>')
 
 
-def overview_html(data):
+def clustering_scores(reports, drugs):
+    return [
+        (label, result['score'])
+        for label, result in [('報告', reports), ('薬剤', drugs)]
+        if result.get('score') is not None
+    ]
+
+
+def overview_summary_html(n, tree, pairs, reports, drugs):
+    sentences = []
+    drug_event_pairs = pairs['tables'][0]
+    if drug_event_pairs:
+        drug, event, count, _, _, _, lift = drug_event_pairs[0]
+        expected = f'それぞれの報告頻度から見込まれる約{count / lift:.2f}件'
+        finding = f'{expected}を上回り、詳しく確認する候補になりました。' if lift > 1 else f'共報告の見込みは、{expected}でした。'
+        sentences.append(
+            f'シロドシンが被疑薬とされた{fmt(n)}報告のうち、{text(drug)}と{text(event)}が一緒に記録されたのは'
+            f'<strong>{fmt(count)}件</strong>でした。{finding}'
+        )
+
+    auc = tree.get('auc')
+    if auc is not None:
+        if abs(auc - .5) < AUC_NEAR_CHANCE_MARGIN:
+            sentences.append('決定木では、患者背景から転帰不良を見分ける力が弱い結果でした。')
+        else:
+            sentences.append(f'決定木の検証では、転帰不良を見分ける力を表すROC AUCが{auc:.3f}でした。')
+
+    scores = clustering_scores(reports, drugs)
+    if scores:
+        if all(abs(score) < SILHOUETTE_NEAR_ZERO_MARGIN for _, score in scores):
+            sentences.append('クラスタリングでは群の境界が曖昧でした。')
+        else:
+            values = '、'.join(f'{label}が{score:.3f}' for label, score in scores)
+            sentences.append(f'クラスタリングでは、群のまとまりを表すシルエット係数は{values}でした。')
+    if drugs.get('neighbors'):
+        sentences.append('似た薬剤を探す際は、個々の薬剤の有害事象報告パターンの類似度が参考になります。')
+
+    if not sentences:
+        return ''
+    return f"""
+      <div class="reading">
+        <h3>分析結果のまとめ</h3>
+        <p>{''.join(sentences)}</p>
+      </div>"""
+
+
+def overview_html(data, summary):
     n = data['n']
     counts = data['outcomes']
     known = counts[0] + counts[1]
@@ -199,6 +249,7 @@ def overview_html(data):
         <div class="two-col">{age}{raw}</div>
         <p class="caption">有害事象行の内訳は、同じ報告に記録された複数の有害事象を含みます。</p>
       </details>
+      {summary}
     </section>"""
 
 
@@ -255,7 +306,7 @@ def tree_reading(result):
             f'別に取り分けた検証データでは、このグループに入った{fmt(test["n"])}件のうち、'
             f'<strong>{fmt(test["poor"])}件（{pct(test["rate"])}）</strong>が転帰不良でした。'
         )
-    auc_note = '今回は0.50に近く、患者背景で転帰を見分ける力は弱い結果でした。' if abs(result['auc'] - .5) < .1 else ''
+    auc_note = '今回は0.50に近く、患者背景で転帰を見分ける力は弱い結果でした。' if abs(result['auc'] - .5) < AUC_NEAR_CHANCE_MARGIN else ''
     return f"""
       <div class="reading">
         <h3>結果の読み方</h3>
@@ -479,13 +530,13 @@ def drug_clusters_html(result):
 
 
 def cluster_score_reading(reports, drugs):
-    scores = [(label, result['score']) for label, result in [('報告', reports), ('薬剤', drugs)] if result.get('score') is not None]
+    scores = clustering_scores(reports, drugs)
     if not scores:
         return ''
 
     values = '、'.join(f'{label}が<strong>{score:.3f}</strong>' for label, score in scores)
     interpretation = ''
-    if all(abs(score) < .2 for _, score in scores):
+    if all(abs(score) < SILHOUETTE_NEAR_ZERO_MARGIN for _, score in scores):
         interpretation = '今回の値は0に近く、分けた群を明確に異なるタイプとみなす根拠は弱い結果です。'
 
     comparisons = []
@@ -574,6 +625,7 @@ def clustering_html(reports, drugs, n):
 
 
 def write_report(path, overview, tree, pairs, report_clusters, drug_clusters):
+    summary = overview_summary_html(overview['n'], tree, pairs, report_clusters, drug_clusters)
     content = f"""<!doctype html>
 <html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>シロドシンの副作用報告分析 | JADER</title><style>{STYLES}</style></head><body>
@@ -583,7 +635,7 @@ def write_report(path, overview, tree, pairs, report_clusters, drug_clusters):
 <nav aria-label="分析ページ"><div class="wrap"><a href="#overview">概要</a><a href="#tree">決定木</a><a href="#association">アソシエーション分析</a>
 <a href="#clusters">クラスタリング</a><a href="#methods">方法と出典</a></div></nav>
 <main id="main" class="wrap">
-{overview_html(overview)}
+{overview_html(overview, summary)}
 {tree_html(tree, overview)}
 {associations_html(pairs, overview['n'])}
 {clustering_html(report_clusters, drug_clusters, overview['n'])}
